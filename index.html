@@ -540,25 +540,14 @@
                     </div>
                 </div>
 
-                <div class="space-y-2">
+                <div class="space-y-1">
                     <label class="text-[11px] font-bold text-slate-300">Atkārtošanās cikls:</label>
-                    <select id="task-freq-input" onchange="handleTaskFreqChange(this.value)" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white font-semibold focus:outline-none focus:border-indigo-400">
-                        <option value="CUSTOM_DAYS">📅 Konkrētās nedēļas dienās (P, O, T...)</option>
-                        <option value="Katru dienu">☀️ Katru dienu</option>
+                    <select id="task-freq-input" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white font-semibold">
                         <option value="Vienreizējs">📌 Vienreizējs darbs</option>
-                        <option value="Katru nedēļu">🔄 Katru nedēļu (1x ned.)</option>
+                        <option value="Katru nedēļu">🔄 Katru nedēļu</option>
                         <option value="Ik pēc 2 nedēļām">📅 Ik pēc 2 nedēļām</option>
                         <option value="1x mēnesī">🗓️ 1x mēnesī</option>
                     </select>
-
-                    <!-- NEDĒĻAS DIENU POGU IZVĒLNE -->
-                    <div id="task-custom-days-wrap" class="bg-slate-900/95 border border-indigo-500/40 rounded-xl p-2.5 space-y-2">
-                        <div class="flex items-center justify-between">
-                            <span class="text-[10.5px] font-extrabold text-indigo-300">Atzīmē dienas, kurās darbs parādās:</span>
-                            <button type="button" onclick="selectWorkdaysQuick()" class="text-[10px] font-bold text-amber-300 underline">P–Pk</button>
-                        </div>
-                        <div id="task-weekday-pills" class="grid grid-cols-7 gap-1"></div>
-                    </div>
                 </div>
 
                 <button onclick="saveTaskFromModal()" class="tactile w-full py-3.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-slate-950 font-black text-xs shadow-lg">
@@ -1787,20 +1776,23 @@ Prusaks Atentāts Tomātu Čili Gose 0.5L 3.6% [176];🍺 Alus & Roll-bārs;supp
             }
         }
 
+        function getOperationalDayKey(now = new Date()) {
+            return getOperationalDateKey(now);
+        }
+        function saveState(msg = null) {
+            if (msg) logEvent(msg);
+            persistStateAndScheduleCloudPush();
+        }
+
         function runAutomatic0500Transition(newOpKey) {
             simulatedDayCount++;
+            if (typeof enforceProtectedChecklists === 'function') enforceProtectedChecklists();
             Object.values(shiftChecklists).forEach(list => list.forEach(i => { i.done = false; }));
+            Object.values(venueTemplateChecklists).forEach(list => list.forEach(i => { i.done = false; }));
             Object.keys(barReadyTimestamps).forEach(k => delete barReadyTimestamps[k]);
+            if (typeof saveProtectedChecklists === 'function') saveProtectedChecklists();
 
             syncPeriodicTasksForDay(true);
-
-                } else if (t.done && t.freq !== 'Vienreizējs') {
-                    // Jauna diena — periodiskos darbus var atkal rādīt pēc cikla
-                    if (t.freq === 'Katru nedēļu' && new Date().getDay() === 2) {
-                        t.done = false;
-                    }
-                }
-            });
 
             products.forEach(p => {
                 p.checkedToday = false;
@@ -1871,6 +1863,7 @@ Prusaks Atentāts Tomātu Čili Gose 0.5L 3.6% [176];🍺 Alus & Roll-bārs;supp
                     Object.keys(snap.venueTemplateChecklists).forEach(k => {
                         venueTemplateChecklists[k] = snap.venueTemplateChecklists[k];
                     });
+                if (typeof enforceProtectedChecklists === 'function') enforceProtectedChecklists();
                 }
                 if (snap.barReadyTimestamps) {
                     Object.keys(barReadyTimestamps).forEach(k => delete barReadyTimestamps[k]);
@@ -3350,7 +3343,7 @@ Prusaks Atentāts Tomātu Čili Gose 0.5L 3.6% [176];🍺 Alus & Roll-bārs;supp
                             </div>
                             <input type="text" value="${escapeHtmlAttr(item.text)}"
                                 onchange="updateChecklistItemText('ACTIVE', '${item.id}', this.value)"
-                                oninput="updateChecklistItemTextLive('ACTIVE', '${item.id}', this.value)".)
+                                oninput="updateChecklistItemTextLive('ACTIVE', '${item.id}', this.value)"
                                 class="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white font-bold focus:outline-none focus:border-amber-400">
                             <button onclick="deleteChecklistItem('ACTIVE', '${item.id}')" class="tactile w-9 h-9 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/40 text-rose-300 font-black text-xs shrink-0">🗑️</button>
                         </div>
@@ -4949,157 +4942,13 @@ Prusaks Atentāts Tomātu Čili Gose 0.5L 3.6% [176];🍺 Alus & Roll-bārs;supp
             renderAll();
         }
 
-        // =========================================================================
-        // SAIMNIECISKO DARBU NEDĒĻAS DIENU PLĀNOTĀJS (P, O, T, C, Pk, S, Sv)
-        // =========================================================================
-        const TASK_WEEKDAYS = [
-            { day: 1, short: 'P', full: 'Pirmdiena' },
-            { day: 2, short: 'O', full: 'Otrdiena' },
-            { day: 3, short: 'T', full: 'Trešdiena' },
-            { day: 4, short: 'C', full: 'Ceturtdiena' },
-            { day: 5, short: 'Pk', full: 'Piektdiena' },
-            { day: 6, short: 'S', full: 'Sestdiena' },
-            { day: 0, short: 'Sv', full: 'Svētdiena' }
-        ];
-
-        let selectedTaskCustomDays = [1, 2, 3, 6]; // Noklusējuma piemērs: P, O, T, S
-
-        // Atgriež pašreizējo nedēļas dienu (0=Sv, 1=P ... 6=S), ņemot vērā plkst. 05:00 bāra maiņu!
-        function getOperationalWeekday(now = new Date()) {
-            const shifted = new Date(now.getTime() - 5 * 3600000);
-            return shifted.getDay();
-        }
-
-        function formatCustomDaysLabel(daysArr) {
-            if (!Array.isArray(daysArr) || daysArr.length === 0) return '📅 Nav dienu';
-            if (daysArr.length === 7) return '☀️ Katru dienu';
-            const ordered = TASK_WEEKDAYS.filter(w => daysArr.includes(w.day)).map(w => w.short);
-            return '📅 ' + ordered.join(', ');
-        }
-
-        function renderTaskWeekdayPills() {
-            const wrap = document.getElementById('task-weekday-pills');
-            if (!wrap) return;
-            wrap.innerHTML = TASK_WEEKDAYS.map(w => {
-                const active = selectedTaskCustomDays.includes(w.day);
-                return `
-                    <button type="button" onclick="toggleTaskWeekday(${w.day})"
-                        class="tactile h-10 rounded-xl font-black text-xs border-2 transition ${
-                            active
-                                ? 'bg-amber-400 text-slate-950 border-amber-100 shadow'
-                                : 'bg-slate-950 text-slate-400 border-slate-700 hover:text-white'
-                        }">
-                        ${w.short}
-                    </button>
-                `;
-            }).join('');
-        }
-
-        function toggleTaskWeekday(dayNum) {
-            if (selectedTaskCustomDays.includes(dayNum)) {
-                selectedTaskCustomDays = selectedTaskCustomDays.filter(d => d !== dayNum);
-            } else {
-                selectedTaskCustomDays.push(dayNum);
-            }
-            renderTaskWeekdayPills();
-        }
-
-        function selectWorkdaysQuick() {
-            selectedTaskCustomDays = [1, 2, 3, 4, 5];
-            renderTaskWeekdayPills();
-        }
-
-        function handleTaskFreqChange(val) {
-            const box = document.getElementById('task-custom-days-wrap');
-            if (!box) return;
-            box.classList.toggle('hidden', val !== 'CUSTOM_DAYS');
-            if (val === 'CUSTOM_DAYS') renderTaskWeekdayPills();
-        }
-
-        // Automātiski ieslēdz/izslēdz darbus atbilstoši šodienas nedēļas dienai (05:00 ciklam)
-        function syncPeriodicTasksForDay(isMorningRollover = false) {
-            const todayOpKey = typeof getOperationalDayKey === 'function' ? getOperationalDayKey(new Date()) : '';
-            const todayWday = getOperationalWeekday(new Date());
-            let changed = false;
-
-            periodicTasks.forEach(t => {
-                // Vienreizējs izpildīts darbs jaunā dienā pazūd no aktīvajiem
-                if (t.freq === 'Vienreizējs' && isMorningRollover && t.done) {
-                    t.dueToday = false;
-                    changed = true;
-                    return;
-                }
-
-                const hasCustomDays = Array.isArray(t.customDays) && t.customDays.length > 0;
-                const isEveryDay = t.freq === 'Katru dienu';
-
-                if (!hasCustomDays && !isEveryDay) {
-                    // Klasiskajiem darbiem (1x nedēļā / mēnesī) rīta maiņā skaitām kavējumu vai atjaunojam
-                    if (isMorningRollover) {
-                        if (t.dueToday && !t.done) t.overdueDays = (t.overdueDays || 0) + 1;
-                        changed = true;
-                    }
-                    return;
-                }
-
-                const scheduledToday = isEveryDay || t.customDays.includes(todayWday);
-                const isNewDayForTask = isMorningRollover || (todayOpKey && t.lastSyncedOpDay !== todayOpKey);
-
-                if (isNewDayForTask) {
-                    if (t.dueToday && !t.done && t.lastSyncedOpDay) {
-                        // Vakar bija jāizdara, bet neizdarīja -> paliek aktīvs ar kavējuma birku!
-                        t.overdueDays = (t.overdueDays || 0) + 1;
-                        t.dueToday = true;
-                    } else if (scheduledToday) {
-                        // Šodien ir ieplānotā diena (piem., P, O, T vai S) -> ieslēdzam svaigu!
-                        t.dueToday = true;
-                        t.done = false;
-                        t.overdueDays = 0;
-                    } else {
-                        // Šodien nav ieplānotā diena un iepriekšējais ir izdarīts -> paslēpjam līdz nākamajai reizei!
-                        t.dueToday = false;
-                        t.done = false;
-                        t.overdueDays = 0;
-                    }
-                    t.lastSyncedOpDay = todayOpKey;
-                    changed = true;
-                }
-            });
-
-            return changed;
-        }
-
-        function openQuickTaskModal(editTaskId = null) {
-            const existing = editTaskId ? periodicTasks.find(x => x.id === editTaskId) : null;
-            const headingEl = document.getElementById('task-modal-heading');
-
-            if (existing) {
-                if (headingEl) headingEl.textContent = '✏️ Labot saimniecisko darbu';
-                document.getElementById('edit-task-id').value = existing.id;
-                document.getElementById('task-title-input').value = existing.title || '';
-                document.getElementById('task-loc-input').value = existing.locId || activeLocId;
-                document.getElementById('task-owner-input').value = existing.owner || 'kalvis';
-
-                if (Array.isArray(existing.customDays) && existing.customDays.length > 0) {
-                    selectedTaskCustomDays = [...existing.customDays];
-                    document.getElementById('task-freq-input').value = 'CUSTOM_DAYS';
-                    handleTaskFreqChange('CUSTOM_DAYS');
-                } else {
-                    selectedTaskCustomDays = [getOperationalWeekday()];
-                    document.getElementById('task-freq-input').value = existing.freq || 'Vienreizējs';
-                    handleTaskFreqChange(existing.freq || 'Vienreizējs');
-                }
-            } else {
-                if (headingEl) headingEl.textContent = '🔧 Pievienot saimniecisko darbu';
-                document.getElementById('edit-task-id').value = '';
-                document.getElementById('task-title-input').value = '';
-                document.getElementById('task-loc-input').value = activeLocId;
-                document.getElementById('task-owner-input').value = activeRole === 'manager' ? 'manager' : 'kalvis';
-                selectedTaskCustomDays = [getOperationalWeekday()];
-                document.getElementById('task-freq-input').value = 'CUSTOM_DAYS';
-                handleTaskFreqChange('CUSTOM_DAYS');
-            }
-
+        function openQuickTaskModal() {
+            document.getElementById('edit-task-id').value = '';
+            document.getElementById('task-modal-heading').textContent = '🔧 Pievienot saimniecisko darbu';
+            document.getElementById('task-title-input').value = '';
+            document.getElementById('task-loc-input').value = activeLocId;
+            document.getElementById('task-owner-input').value = activeRole === 'manager' ? 'manager' : 'kalvis';
+            document.getElementById('task-freq-input').value = '1x mēnesī';
             document.getElementById('task-modal').classList.remove('hidden');
         }
 
@@ -5109,63 +4958,43 @@ Prusaks Atentāts Tomātu Čili Gose 0.5L 3.6% [176];🍺 Alus & Roll-bārs;supp
 
         function saveTaskFromModal() {
             const title = document.getElementById('task-title-input').value.trim();
-            if (!title) { showToast('Ieraksti uzdevumu!', '⚠️'); return; }
-
-            const freqSelectVal = document.getElementById('task-freq-input').value;
-            let customDays = null;
-            let freqLabel = freqSelectVal;
-
-            if (freqSelectVal === 'CUSTOM_DAYS') {
-                if (selectedTaskCustomDays.length === 0) {
-                    showToast('Izvēlies vismaz 1 nedēļas dienu!', '⚠️');
-                    return;
-                }
-                customDays = TASK_WEEKDAYS.filter(w => selectedTaskCustomDays.includes(w.day)).map(w => w.day);
-                freqLabel = formatCustomDaysLabel(customDays);
+            if (!title) {
+                showToast('Ieraksti uzdevuma nosaukumu!', '⚠️');
+                return;
             }
-
-            const todayWday = getOperationalWeekday();
-            const todayOpKey = typeof getOperationalDayKey === 'function' ? getOperationalDayKey(new Date()) : '';
-            const shouldShowToday = customDays ? customDays.includes(todayWday) : true;
-
             const editId = document.getElementById('edit-task-id').value;
+            const locId = document.getElementById('task-loc-input').value;
+            const owner = document.getElementById('task-owner-input').value;
+            const freq = document.getElementById('task-freq-input').value;
+
             if (editId) {
-                const t = periodicTasks.find(x => x.id === editId);
-                if (t) {
-                    t.title = title;
-                    t.locId = document.getElementById('task-loc-input').value;
-                    t.owner = document.getElementById('task-owner-input').value;
-                    t.freq = freqLabel;
-                    t.customDays = customDays;
-                    t.dueToday = shouldShowToday || (t.overdueDays > 0 && !t.done);
-                    t.lastSyncedOpDay = todayOpKey;
+                const existing = periodicTasks.find(t => t.id === editId);
+                if (existing) {
+                    existing.title = title;
+                    existing.locId = locId;
+                    existing.owner = owner;
+                    existing.freq = freq;
                 }
-                closeTaskModal();
-                saveState(`✏️ Labots darbs: ${title} (${freqLabel})`);
-                showToast(`Atjaunots: ${freqLabel}`, '💾');
             } else {
                 periodicTasks.unshift({
                     id: `pt_${Date.now()}`,
                     title,
-                    locId: document.getElementById('task-loc-input').value,
-                    owner: document.getElementById('task-owner-input').value,
-                    freq: freqLabel,
-                    customDays,
-                    dueToday: shouldShowToday,
+                    locId,
+                    owner,
+                    freq,
+                    dueToday: true,
                     overdueDays: 0,
-                    done: false,
-                    lastSyncedOpDay: todayOpKey
+                    done: false
                 });
-                closeTaskModal();
-                saveState(`🔧 Pievienots darbs: ${title} (${freqLabel})`);
-                showToast(shouldShowToday ? 'Darbs pievienots šodienai!' : `Ieplānots (${freqLabel})!`, '🔧');
             }
+            closeTaskModal();
+            showToast('Uzdevums saglabāts!', '🔧');
             renderAll();
         }
 
         function deletePeriodicTask(taskId) {
             periodicTasks = periodicTasks.filter(t => t.id !== taskId);
-            saveState('🗑️ Izdzēsts periodiskais darbs');
+            showToast('Uzdevums izdzēsts', '🗑️');
             renderAll();
         }
 
@@ -5508,8 +5337,7 @@ Prusaks Atentāts Tomātu Čili Gose 0.5L 3.6% [176];🍺 Alus & Roll-bārs;supp
 
                         </div>
 
-                        <button onclick="addNewCatalogProductFromUI()" class="tactile w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs shadow">
-                            <select id="new-prod-locs-preset" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-amber-200 font-bold">
+                        <select id="new-prod-locs-preset" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-amber-200 font-bold">
                             <option value="ALL">📍 Kur tirgo: Visos bāros (A.M + Gust. + Wine)</option>
                             <option value="GUST_ONLY">🍸 Tikai Gust. kvartālā (3. Gust.bārs + 4. Šķūnis)</option>
                             <option value="GUST_AND_WINE">🍷 Gust. kvartālā + Wine (3. Gust + 4. Šķūnis + 5. Wine)</option>
@@ -5517,9 +5345,10 @@ Prusaks Atentāts Tomātu Čili Gose 0.5L 3.6% [176];🍺 Alus & Roll-bārs;supp
                             <option value="AM_ONLY">🍺 Tikai Alus Muižā (1. A.M bārs + 2. A.M noliktava)</option>
                         </select>
 
+                        <button onclick="addNewCatalogProductFromUI()" class="tactile w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs shadow">
                             ➕ Saglabāt produktu katalogā
-
                         </button>
+
 
 -
                         </div>
@@ -5694,11 +5523,6 @@ Fever-Tree;19</textarea>
                                         <div class="text-xs font-black text-white break-words">${t.title}</div>
                                         <div class="text-[10px] text-slate-400">${getLoc(t.locId).shortTitle} • ${t.freq}</div>
                                     </div>
-                                    <div class="flex items-center gap-1.5 shrink-0">
-                                        <button onclick="openQuickTaskModal('${t.id}')" class="px-2.5 py-1.5 rounded-lg bg-amber-500/20 text-amber-300 text-xs font-bold">✏️</button>
-                                        <button onclick="deletePeriodicTask('${t.id}')" class="px-2.5 py-1.5 rounded-lg bg-rose-500/20 text-rose-300 text-xs font-bold">Dzēst</button>
-                                    </div>
-                                    <button onclick="deletePeriodicTask('${t.id}')" class="px-2.5 py-1.5 rounded-lg bg-rose-500/20 text-rose-300 text-xs font-bold shrink-0">Dzēst</button>
                                 </div>
                             `).join('')}
                         </div>
@@ -5743,7 +5567,6 @@ Fever-Tree;19</textarea>
         window.onload = function () {
             // 1. Uzreiz (0.01s) ielādējam saglabāto telefona stāvokli
             loadLocalStateOnBoot();
-            syncPeriodicTasksForDay(false);
 
             // 2. Palaižam dzīvo sekunžu pulksteni un automātisko plkst. 05:00 pārbaudi
             updateLiveClockUI();

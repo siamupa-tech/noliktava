@@ -2807,268 +2807,348 @@ Prusaks Atentāts Tomātu Čili Gose 0.5L 3.6% [176];🍺 Alus & Roll-bārs;supp
             renderAll();
         }
 
+// =========================================================================
+        // AIZSARGĀTĀ ČEKLISTU SISTĒMA (ATSEVIŠĶS SUPABASE SEIFS + DROŠA 05:00 MAIŅA)
+        // =========================================================================
+        const CHECKLIST_LOCAL_SHIELD_KEY = 'am_gust_checklists_shield_v2';
+        const CHECKLIST_CLOUD_ROW_ID = '__am_gust_checklists_v2__';
+
+        let checklistEditMode = false;
+        let vadibaChecklistTarget = 'am_bar';
+        let protectedChecklistMeta = {
+            updatedAt: 0,
+            opDay: ''
+        };
+
+        const CHECKLIST_TARGETS = [
+            { key: 'am_bar', label: '🍺 1. A.M bārs — Maiņas čekliste' },
+            { key: 'gust_bar', label: '🍸 3. Gust.bārs — Maiņas čekliste' },
+            { key: 'gust_wine', label: '🍷 5. Gust.Wine — Maiņas čekliste' },
+            { key: 'venue_melomaniaki', label: '🎪 6. Gust.Venue — Melomaniaki šablons' },
+            { key: 'venue_koncerts', label: '🎸 6. Gust.Venue — Koncerta šablons' },
+            { key: 'venue_bankets', label: '🥂 6. Gust.Venue — Banketa šablons' }
+        ];
+
+        function triggerUniversalSave(msg) {
+            if (typeof saveState === 'function') {
+                saveState(msg || null);
+            } else {
+                if (msg && typeof logEvent === 'function') logEvent(msg);
+                if (typeof persistStateAndScheduleCloudPush === 'function') persistStateAndScheduleCloudPush();
+            }
+        }
+
+        function cloneChecklistMap(obj) {
+            return JSON.parse(JSON.stringify(obj || {}));
+        }
+
+        function applyProtectedChecklistData(payload) {
+            if (!payload || typeof payload !== 'object') return;
+            if (payload.shiftChecklists) {
+                Object.keys(payload.shiftChecklists).forEach(k => {
+                    if (Array.isArray(payload.shiftChecklists[k])) {
+                        shiftChecklists[k] = cloneChecklistMap(payload.shiftChecklists[k]);
+                    }
+                });
+            }
+            if (payload.venueTemplateChecklists) {
+                Object.keys(payload.venueTemplateChecklists).forEach(k => {
+                    if (Array.isArray(payload.venueTemplateChecklists[k])) {
+                        venueTemplateChecklists[k] = cloneChecklistMap(payload.venueTemplateChecklists[k]);
+                    }
+                });
+            }
+            if (typeof payload.updatedAt === 'number') {
+                protectedChecklistMeta.updatedAt = payload.updatedAt;
+            }
+            if (payload.opDay) {
+                protectedChecklistMeta.opDay = payload.opDay;
+            }
+            // Saglabājam rezerves kopiju atmiņā, lai galvenais snapshots to nekad nevar pārrakstīt
+            window._lockedShiftChecklists = cloneChecklistMap(shiftChecklists);
+            window._lockedVenueChecklists = cloneChecklistMap(venueTemplateChecklists);
+        }
+
+        // Neļauj vecajam sākuma kodam pārrakstīt čeklistes
+        function enforceProtectedChecklists() {
+            if (protectedChecklistMeta.updatedAt > 0 && window._lockedShiftChecklists) {
+                Object.keys(window._lockedShiftChecklists).forEach(k => {
+                    shiftChecklists[k] = cloneChecklistMap(window._lockedShiftChecklists[k]);
+                });
+                if (window._lockedVenueChecklists) {
+                    Object.keys(window._lockedVenueChecklists).forEach(k => {
+                        venueTemplateChecklists[k] = cloneChecklistMap(window._lockedVenueChecklists[k]);
+                    });
+                }
+            }
+        }
+
+        function getChecklistOpDay() {
+            if (typeof getOperationalDayKey === 'function') return getOperationalDayKey(new Date());
+            const shifted = new Date(Date.now() - 5 * 3600000);
+            return shifted.toISOString().slice(0, 10);
+        }
+
+        function saveProtectedChecklists(logMsg = null) {
+            protectedChecklistMeta.updatedAt = Date.now();
+            protectedChecklistMeta.opDay = getChecklistOpDay();
+            window._lockedShiftChecklists = cloneChecklistMap(shiftChecklists);
+            window._lockedVenueChecklists = cloneChecklistMap(venueTemplateChecklists);
+
+            const payload = {
+                updatedAt: protectedChecklistMeta.updatedAt,
+                opDay: protectedChecklistMeta.opDay,
+                shiftChecklists: window._lockedShiftChecklists,
+                venueTemplateChecklists: window._lockedVenueChecklists
+            };
+
+            try {
+                localStorage.setItem(CHECKLIST_LOCAL_SHIELD_KEY, JSON.stringify(payload));
+            } catch (e) {}
+
+            clearTimeout(window._chkCloudTimer);
+            window._chkCloudTimer = setTimeout(() => {
+                pushProtectedChecklistsToCloud(payload);
+            }, 200);
+
+            triggerUniversalSave(logMsg);
+        }
+
+        async function pushProtectedChecklistsToCloud(payload) {
+            if (!supabaseClient) return;
+            try {
+                await supabaseClient.from('locations').upsert({
+                    id: CHECKLIST_CLOUD_ROW_ID,
+                    name: String(payload.updatedAt),
+                    short_name: JSON.stringify(payload),
+                    sort_order: 98
+                }, { onConflict: 'id' });
+            } catch (e) {}
+        }
+
+        async function pullProtectedChecklistsFromCloud() {
+            if (!supabaseClient) return;
+            try {
+                const { data, error } = await supabaseClient
+                    .from('locations')
+                    .select('id, name, short_name')
+                    .eq('id', CHECKLIST_CLOUD_ROW_ID)
+                    .maybeSingle();
+
+                if (error) return;
+
+                if (data && data.short_name) {
+                    const remote = JSON.parse(data.short_name);
+                    const remoteTs = Number(remote.updatedAt || data.name || 0);
+                    if (remoteTs > protectedChecklistMeta.updatedAt) {
+                        applyProtectedChecklistData(remote);
+                        try {
+                            localStorage.setItem(CHECKLIST_LOCAL_SHIELD_KEY, JSON.stringify(remote));
+                        } catch (e) {}
+                    }
+                } else if (protectedChecklistMeta.updatedAt > 0) {
+                    // Ja mākonī seifs vēl tukšs, bet telefonā ir saglabāta čekliste — uzsūtām to!
+                    await pushProtectedChecklistsToCloud({
+                        updatedAt: protectedChecklistMeta.updatedAt,
+                        opDay: protectedChecklistMeta.opDay || getChecklistOpDay(),
+                        shiftChecklists: window._lockedShiftChecklists || shiftChecklists,
+                        venueTemplateChecklists: window._lockedVenueChecklists || venueTemplateChecklists
+                    });
+                }
+
+                // TIKAI PĒC mākoņa nolasīšanas pārbaudām, vai ir sākusies jauna 05:00 diena!
+                const todayOp = getChecklistOpDay();
+                if (protectedChecklistMeta.updatedAt > 0 && protectedChecklistMeta.opDay && protectedChecklistMeta.opDay !== todayOp) {
+                    Object.values(shiftChecklists).forEach(list => list.forEach(i => { i.done = false; }));
+                    Object.values(venueTemplateChecklists).forEach(list => list.forEach(i => { i.done = false; }));
+                    Object.keys(barReadyTimestamps).forEach(k => delete barReadyTimestamps[k]);
+                    saveProtectedChecklists('🌅 Jauna diena (05:00): čeklistes ķeksīši atjaunoti, punkti saglabāti!');
+                }
+
+                if (typeof renderAll === 'function' && !checklistEditMode) renderAll();
+            } catch (e) {}
+        }
+
+        // Inicializējam čeklistes vairogu uzreiz pie ielādes
+        (function initChecklistShield() {
+            try {
+                const raw = localStorage.getItem(CHECKLIST_LOCAL_SHIELD_KEY);
+                if (raw) applyProtectedChecklistData(JSON.parse(raw));
+            } catch (e) {}
+
+            // Gaidām Supabase savienojumu un tad regulāri sinhronizējam čeklistes seifu
+            let attempts = 0;
+            const bootTimer = setInterval(() => {
+                attempts++;
+                if (supabaseClient) {
+                    clearInterval(bootTimer);
+                    pullProtectedChecklistsFromCloud();
+                    setInterval(() => {
+                        if (!checklistEditMode && navigator.onLine) pullProtectedChecklistsFromCloud();
+                    }, 12000);
+                } else if (attempts > 30) {
+                    clearInterval(bootTimer);
+                }
+            }, 400);
+
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible' && supabaseClient && !checklistEditMode) {
+                    pullProtectedChecklistsFromCloud();
+                }
+            });
+        })();
+
+        function escapeHtmlAttr(str) {
+            return String(str || '')
+                .replace(/&/g, '&amp;')
+                .replace(/"/g, '&quot;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+        }
+
+        function resolveChecklistTargetKey(targetKey) {
+            if (targetKey === 'ACTIVE') {
+                return activeLocId === 'gust_venue' ? ('venue_' + venueTemplate) : activeLocId;
+            }
+            return targetKey;
+        }
+
+        function getChecklistArrayByTarget(targetKey) {
+            enforceProtectedChecklists();
+            const resolved = resolveChecklistTargetKey(targetKey);
+            if (resolved.indexOf('venue_') === 0) {
+                const tpl = resolved.replace('venue_', '');
+                if (!venueTemplateChecklists[tpl]) venueTemplateChecklists[tpl] = [];
+                return venueTemplateChecklists[tpl];
+            }
+            if (!shiftChecklists[resolved]) shiftChecklists[resolved] = [];
+            return shiftChecklists[resolved];
+        }
+
+        function getChecklistTargetTitle(targetKey) {
+            const resolved = resolveChecklistTargetKey(targetKey);
+            const found = CHECKLIST_TARGETS.find(t => t.key === resolved);
+            return found ? found.label : resolved;
+        }
+
+        function toggleChecklistEditMode() {
+            if (checklistEditMode) {
+                saveProtectedChecklists('💾 Čeklistes izmaiņas saglabātas');
+            }
+            checklistEditMode = !checklistEditMode;
+            renderSodien();
+        }
+
+        function setVadibaChecklistTarget(val) {
+            vadibaChecklistTarget = val;
+            renderVadiba();
+        }
+
         function toggleChecklistItem(itemId) {
+            enforceProtectedChecklists();
             const list = activeLocId === 'gust_venue'
                 ? venueTemplateChecklists[venueTemplate]
                 : (shiftChecklists[activeLocId] || []);
             const item = list.find(i => i.id === itemId);
             if (item) {
                 item.done = !item.done;
-                renderSodien();
+                saveProtectedChecklists();
+                renderAll();
             }
         }
-function triggerUniversalSave(msg) {
-
-            if (typeof saveState === 'function') {
-
-                saveState(msg || null);
-
-            } else {
-
-                if (msg && typeof logEvent === 'function') logEvent(msg);
-
-                if (typeof persistStateAndScheduleCloudPush === 'function') persistStateAndScheduleCloudPush();
-
-            }
-
-        }
-
-
-
-        let checklistEditMode = false;
-
-        let vadibaChecklistTarget = 'am_bar';
-
-
-
-        const CHECKLIST_TARGETS = [
-
-            { key: 'am_bar', label: '🍺 1. A.M bārs — Maiņas čekliste' },
-
-            { key: 'gust_bar', label: '🍸 3. Gust.bārs — Maiņas čekliste' },
-
-            { key: 'gust_wine', label: '🍷 5. Gust.Wine — Maiņas čekliste' },
-
-            { key: 'venue_melomaniaki', label: '🎪 6. Gust.Venue — Melomaniaki šablons' },
-
-            { key: 'venue_koncerts', label: '🎸 6. Gust.Venue — Koncerta šablons' },
-
-            { key: 'venue_bankets', label: '🥂 6. Gust.Venue — Banketa šablons' }
-
-        ];
-
-
-
-        function escapeHtmlAttr(str) {
-
-            return String(str || '')
-
-                .replace(/&/g, '&amp;')
-
-                .replace(/"/g, '&quot;')
-
-                .replace(/</g, '&lt;')
-
-                .replace(/>/g, '&gt;');
-
-        }
-
-
-
-        function resolveChecklistTargetKey(targetKey) {
-
-            if (targetKey === 'ACTIVE') {
-
-                return activeLocId === 'gust_venue' ? ('venue_' + venueTemplate) : activeLocId;
-
-            }
-
-            return targetKey;
-
-        }
-
-
-
-        function getChecklistArrayByTarget(targetKey) {
-
-            const resolved = resolveChecklistTargetKey(targetKey);
-
-            if (resolved.indexOf('venue_') === 0) {
-
-                const tpl = resolved.replace('venue_', '');
-
-                if (!venueTemplateChecklists[tpl]) venueTemplateChecklists[tpl] = [];
-
-                return venueTemplateChecklists[tpl];
-
-            }
-
-            if (!shiftChecklists[resolved]) shiftChecklists[resolved] = [];
-
-            return shiftChecklists[resolved];
-
-        }
-
-
-
-        function getChecklistTargetTitle(targetKey) {
-
-            const resolved = resolveChecklistTargetKey(targetKey);
-
-            const found = CHECKLIST_TARGETS.find(t => t.key === resolved);
-
-            return found ? found.label : resolved;
-
-        }
-
-
-
-        function toggleChecklistEditMode() {
-
-            checklistEditMode = !checklistEditMode;
-
-            renderSodien();
-
-        }
-
-
-
-        function setVadibaChecklistTarget(val) {
-
-            vadibaChecklistTarget = val;
-
-            renderVadiba();
-
-        }
-
-
 
         function addChecklistItemFromInput(targetKey, inputId) {
-
+            enforceProtectedChecklists();
             const el = document.getElementById(inputId);
-
             const text = (el ? el.value : '').trim();
-
             if (!text) {
-
                 showToast('Ieraksti čeklistes punkta tekstu!', '⚠️');
-
                 return;
-
             }
-
             const list = getChecklistArrayByTarget(targetKey);
-
             list.push({
-
                 id: 'chk_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
-
                 text: text,
-
                 done: false
-
             });
-
             if (el) el.value = '';
-
-            triggerUniversalSave('✅ Pievienots čeklistes punkts (' + getChecklistTargetTitle(targetKey) + '): ' + text);
-
-            showToast('Jauns punkts pievienots čeklistei!', '✅');
-
+            saveProtectedChecklists('✅ Pievienots čeklistes punkts (' + getChecklistTargetTitle(targetKey) + '): ' + text);
+            showToast('Jauns punkts saglabāts čeklistē!', '✅');
             renderAll();
-
         }
 
-
+        function updateChecklistItemTextLive(targetKey, itemId, newText) {
+            const cleaned = String(newText || '').trim();
+            if (!cleaned) return;
+            const resolved = resolveChecklistTargetKey(targetKey);
+            const list = resolved.indexOf('venue_') === 0
+                ? venueTemplateChecklists[resolved.replace('venue_', '')]
+                : shiftChecklists[resolved];
+            if (!list) return;
+            const item = list.find(i => i.id === itemId);
+            if (item && item.text !== cleaned) {
+                item.text = cleaned;
+                saveProtectedChecklists();
+            }
+        }
 
         function updateChecklistItemText(targetKey, itemId, newText) {
-
             const cleaned = String(newText || '').trim();
-
             if (!cleaned) {
-
                 renderAll();
-
                 return;
-
             }
-
-            const list = getChecklistArrayByTarget(targetKey);
-
-            const item = list.find(i => i.id === itemId);
-
-            if (item && item.text !== cleaned) {
-
-                item.text = cleaned;
-
-                triggerUniversalSave('✏️ Labots čeklistes punkts: ' + cleaned);
-
-                showToast('Čeklistes teksts saglabāts!', '💾');
-
-                renderAll();
-
-            }
-
+            updateChecklistItemTextLive(targetKey, itemId, cleaned);
+            showToast('Čeklistes teksts saglabāts!', '💾');
         }
-
-
 
         function moveChecklistItem(targetKey, itemId, direction) {
-
-            const list = getChecklistArrayByTarget(targetKey);
-
+            enforceProtectedChecklists();
+            const resolved = resolveChecklistTargetKey(targetKey);
+            const list = resolved.indexOf('venue_') === 0
+                ? venueTemplateChecklists[resolved.replace('venue_', '')]
+                : shiftChecklists[resolved];
+            if (!list) return;
             const idx = list.findIndex(i => i.id === itemId);
-
             if (idx === -1) return;
-
             const newIdx = idx + direction;
-
             if (newIdx < 0 || newIdx >= list.length) return;
-
             const temp = list[idx];
-
             list[idx] = list[newIdx];
-
             list[newIdx] = temp;
-
-            triggerUniversalSave();
-
+            saveProtectedChecklists();
             renderAll();
-
         }
-
-
 
         function deleteChecklistItem(targetKey, itemId) {
-
-            const list = getChecklistArrayByTarget(targetKey);
-
+            enforceProtectedChecklists();
+            const resolved = resolveChecklistTargetKey(targetKey);
+            const list = resolved.indexOf('venue_') === 0
+                ? venueTemplateChecklists[resolved.replace('venue_', '')]
+                : shiftChecklists[resolved];
+            if (!list) return;
             const idx = list.findIndex(i => i.id === itemId);
-
             if (idx === -1) return;
-
             const removed = list.splice(idx, 1)[0];
-
-            triggerUniversalSave('🗑️ Izdzēsts čeklistes punkts: ' + removed.text);
-
+            saveProtectedChecklists('🗑️ Izdzēsts čeklistes punkts: ' + removed.text);
             showToast('Punkts izdzēsts no čeklistes!', '🗑️');
-
             renderAll();
-
         }
+
         function markBarReadyForShift() {
+            enforceProtectedChecklists();
             const list = activeLocId === 'gust_venue'
                 ? venueTemplateChecklists[venueTemplate]
                 : (shiftChecklists[activeLocId] || []);
             list.forEach(i => { i.done = true; });
-            const now = new Date().toTimeString().slice(0, 5);
-            barReadyTimestamps[activeLocId] = `${now} (${getRoleLabel()})`;
-            logEvent(`🚀 ${getLoc(activeLocId).full} gatavs maiņai!`);
+            barReadyTimestamps[activeLocId] = `${new Date().toTimeString().slice(0, 5)} (${getRoleLabel()})`;
+            saveProtectedChecklists(`🚀 ${getLoc(activeLocId).full} gatavs maiņai!`);
             showToast(`${getLoc(activeLocId).shortTitle} gatavs maiņai!`, '🚀');
-            renderSodien();
+            renderAll();
         }
 
         function renderSodien() {
+            if (typeof enforceProtectedChecklists === 'function') enforceProtectedChecklists();
             const loc = getLoc(activeLocId);
 
             const locTasks = periodicTasks.filter(t => t.dueToday && t.locId === activeLocId);
@@ -3224,101 +3304,54 @@ function triggerUniversalSave(msg) {
             } else {
                 whPanel.classList.add('hidden');
                 checklistPanel.classList.remove('hidden');
-
                 const list = activeLocId === 'gust_venue'
-
                     ? venueTemplateChecklists[venueTemplate]
-
                     : (shiftChecklists[activeLocId] || []);
-
                 const doneCount = list.filter(i => i.done).length;
 
-
-
                 document.getElementById('checklist-heading').textContent = activeLocId === 'gust_venue'
-
                     ? `🎪 Pasākuma čekliste (${venueTemplate})`
-
                     : `✅ ${loc.shortTitle} — Maiņas čekliste`;
-
                 document.getElementById('checklist-progress').textContent = `${doneCount}/${list.length}`;
 
-
-
                 const editBtn = document.getElementById('checklist-edit-btn');
-
                 const quickAddBox = document.getElementById('checklist-quick-add');
-
                 if (editBtn) {
-
                     editBtn.textContent = checklistEditMode ? '✓ Gatavs' : '✏️ Labot';
-
                     editBtn.className = checklistEditMode
-
                         ? 'tactile px-2.5 py-1 rounded-lg bg-amber-400 text-slate-950 font-black text-[11px] shadow'
-
                         : 'tactile px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] font-extrabold text-amber-300';
-
                 }
-
                 if (quickAddBox) {
-
                     quickAddBox.classList.toggle('hidden', !checklistEditMode);
-
                 }
-
-
 
                 if (list.length === 0) {
-
                     document.getElementById('checklist-items-wrap').innerHTML = `
-
                         <div class="bg-slate-900/80 border border-dashed border-slate-700 rounded-xl p-4 text-center text-xs font-bold text-slate-400">
-
                             Šajā čeklistē vēl nav punktu. Nospied <strong>✏️ Labot</strong>, lai pievienotu!
-
                         </div>`;
-
                 } else if (checklistEditMode) {
-
                     document.getElementById('checklist-items-wrap').innerHTML = list.map((item, idx) => `
-
                         <div class="bg-slate-900/95 border border-amber-400/40 rounded-2xl p-2.5 flex items-center gap-2 shadow">
-
                             <div class="flex flex-col gap-1 shrink-0">
-
                                 <button onclick="moveChecklistItem('ACTIVE', '${item.id}', -1)" ${idx === 0 ? 'disabled' : ''} class="w-7 h-7 rounded-lg bg-slate-800 text-slate-300 text-xs font-black disabled:opacity-30">↑</button>
-
                                 <button onclick="moveChecklistItem('ACTIVE', '${item.id}', 1)" ${idx === list.length - 1 ? 'disabled' : ''} class="w-7 h-7 rounded-lg bg-slate-800 text-slate-300 text-xs font-black disabled:opacity-30">↓</button>
-
                             </div>
-
                             <input type="text" value="${escapeHtmlAttr(item.text)}"
-
                                 onchange="updateChecklistItemText('ACTIVE', '${item.id}', this.value)"
-
+                                oninput="updateChecklistItemTextLive('ACTIVE', '${item.id}', this.value)".)
                                 class="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white font-bold focus:outline-none focus:border-amber-400">
-
                             <button onclick="deleteChecklistItem('ACTIVE', '${item.id}')" class="tactile w-9 h-9 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/40 text-rose-300 font-black text-xs shrink-0">🗑️</button>
-
                         </div>
-
                     `).join('');
-
                 } else {
-
                     document.getElementById('checklist-items-wrap').innerHTML = list.map(item => `
-
                         <button onclick="toggleChecklistItem('${item.id}')" class="tactile w-full min-h-[60px] text-left rounded-2xl px-4 py-3 border-2 flex items-center justify-between gap-3 shadow ${item.done ? 'bg-emerald-950/40 border-emerald-500/50 text-emerald-100' : 'bg-slate-900/95 border-slate-700 text-white'}">
-
                             <span class="text-sm font-extrabold leading-snug break-words ${item.done ? 'line-through opacity-75' : ''}">${item.text}</span>
-
                             <span class="w-10 h-10 rounded-xl flex items-center justify-center text-lg font-black shrink-0 ${item.done ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 border-2 border-slate-600 text-slate-500'}">${item.done ? '✓' : ''}</span>
-
                         </button>
-
                     `).join('');
-
                 }
 
                 const stampEl = document.getElementById('bar-ready-stamp');
